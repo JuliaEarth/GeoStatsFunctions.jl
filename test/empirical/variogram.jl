@@ -25,9 +25,35 @@
   z = Union{Float64,Missing}[missing, missing, missing]
   gtb = georef((z=z,), [(0.0, 0.0), (0.1, 0.0), (0.5, 0.0)])
   g = variogram(gtb, "z", maxlag=1.0, nlags=5)
-  @test g.abscissas == [0.1, 0.4, 0.5, 0.7, 0.9] * u"m"
+  @test g.abscissas == [0.1, 0.3, 0.5, 0.7, 0.9] * u"m"
   @test all(ismissing, g.ordinates[1])
-  @test g.counts == [1, 1, 1, 0, 0]
+  @test all(iszero, g.counts)
+
+  # missing values are ignored
+  p = [(Float64(i), 0.0) for i in 1:10]
+  z = [missing, 2.0, 5.0, missing, 3.0, 8.0, 1.0, missing, 4.0, 6.0]
+  w = [4.0, 1.0, missing, 7.0, 2.0, missing, 5.0, 3.0, 8.0, 1.0]
+  inds = findall(!ismissing, z)
+  for estimator in (:matheron, :cressie)
+    g₁ = variogram(georef((; z), p), "z"; maxlag=5.0, nlags=5, estimator)
+    g₂ = variogram(georef((; z=z[inds]), p[inds]), "z"; maxlag=5.0, nlags=5, estimator)
+    @test g₁.abscissas ≈ g₂.abscissas
+    @test g₁.ordinates[1] ≈ g₂.ordinates[1]
+    @test g₁.counts == g₂.counts
+
+    # NaN values are ignored too
+    g₃ = variogram(georef((; z=coalesce.(z, NaN)), p), "z"; maxlag=5.0, nlags=5, estimator)
+    @test g₃.ordinates[1] ≈ g₂.ordinates[1]
+    @test g₃.counts == g₂.counts
+  end
+
+  # variables with different missing values
+  inds₂ = findall(!ismissing, z .+ w)
+  g = variogram(georef((; z, w), p), 1:2, maxlag=5.0, nlags=5)
+  g₁ = variogram(georef((; z=z[inds]), p[inds]), 1, maxlag=5.0, nlags=5)
+  g₂ = variogram(georef((; z=z[inds₂], w=w[inds₂]), p[inds₂]), 1:2, maxlag=5.0, nlags=5)
+  @test g.ordinates[1, 1] ≈ g₁.ordinates[1]
+  @test g.ordinates[1, 2] ≈ g₂.ordinates[1, 2]
 
   # lag search methods give the same result
   rng = StableRNG(123)
@@ -88,6 +114,18 @@ end
   @test !any(isnan.(g.abscissas))
   @test !any(isnan.(g.ordinates[1]))
   @test !any(isnan.(g.counts))
+
+  # missing values are ignored
+  p = vec([(Float64(i), 10.0j) for i in 1:10, j in 1:3])
+  z = Union{Float64,Missing}[i^2 / j for i in 1:10 for j in 1:3]
+  z[[1, 5, 12, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]] .= missing
+  inds = findall(!ismissing, z)
+  for estimator in (:matheron, :cressie)
+    g₁ = variogram(georef((; z), p), "z"; dir=(1.0, 0.0), maxlag=5.0, nlags=5, estimator)
+    g₂ = variogram(georef((; z=z[inds]), p[inds]), "z"; dir=(1.0, 0.0), maxlag=5.0, nlags=5, estimator)
+    @test g₁.ordinates[1] ≈ g₂.ordinates[1]
+    @test g₁.counts == g₂.counts
+  end
 
   # directional variogram and known anisotropy ratio
   img = readdlm(joinpath(datadir, "anisotropic.tsv"))

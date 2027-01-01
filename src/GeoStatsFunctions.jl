@@ -28,6 +28,8 @@ import LinearAlgebra: issymmetric
 # https://github.com/JuliaLang/julia/issues/40743
 import LinearAlgebra: ⋅
 ⋅(::Missing, ::Missing) = missing
+⋅(::Missing, ::Any) = missing
+⋅(::Any, ::Missing) = missing
 
 # utilities
 include("utils.jl")
