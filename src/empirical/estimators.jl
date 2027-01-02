@@ -20,7 +20,11 @@ An estimator of variogram functions.
 """
 abstract type VariogramEstimator <: FunctionEstimator end
 
-returntype(e::VariogramEstimator, z₁, z₂) = typeof(accumterm(e, z₁[1], z₁[2], z₂[1], z₂[2]))
+function returntype(e::VariogramEstimator, z₁, z₂)
+  # first two values that are not missing, if any
+  firsttwo(z) = first(Iterators.flatten((skipmissing(z), z)), 2)
+  typeof(accumterm(e, firsttwo(z₁)..., firsttwo(z₂)...))
+end
 
 include("estimators/matheron.jl")
 include("estimators/cressie.jl")

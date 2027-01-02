@@ -3,7 +3,7 @@
 # ------------------------------------------------------------------
 
 """
-    EmpiricalVariogram(counts, abscissas, ordinates, distance, estimator, variables)
+    EmpiricalVariogram(counts, abscissas, ordinates, paircounts, distance, estimator, variables)
 
 Type that stores all information about the empirical (a.k.a. experimental) variogram.
 It is returned by the [`variogram`](@ref) function and is considered an internal type
@@ -13,6 +13,7 @@ struct EmpiricalVariogram{ℒ<:Len,V,D,E} <: EmpiricalGeoStatsFunction
   counts::Vector{Int}
   abscissas::Vector{ℒ}
   ordinates::Matrix{V}
+  paircounts::Matrix{Vector{Int}}
   distance::D
   estimator::E
   variables::Vector{Symbol}
@@ -24,13 +25,15 @@ nvariables(g::EmpiricalVariogram) = length(g.variables)
 
 variables(g::EmpiricalVariogram) = g.variables
 
-function merge(gα::EmpiricalVariogram{ℒ,V,D,E}, gβ::EmpiricalVariogram{ℒ,V,D,E}) where {ℒ,V,D,E}
+function merge(gα::EmpiricalVariogram{ℒ,<:Any,D,E}, gβ::EmpiricalVariogram{ℒ,<:Any,D,E}) where {ℒ,D,E}
   nα = gα.counts
   nβ = gβ.counts
   xα = gα.abscissas
   xβ = gβ.abscissas
   Yα = gα.ordinates
   Yβ = gβ.ordinates
+  Cα = gα.paircounts
+  Cβ = gβ.paircounts
   vα = gα.variables
   vβ = gβ.variables
 
@@ -39,29 +42,45 @@ function merge(gα::EmpiricalVariogram{ℒ,V,D,E}, gβ::EmpiricalVariogram{ℒ,V
   e = gα.estimator
 
   # merge function for estimator
-  mergefun(yα, nα, yβ, nβ) = mergerule(e, yα, nα, yβ, nβ)
+  function mergefun(yα, nα, yβ, nβ)
+    iszero(nβ) && return coalesce(yα, yβ)
+    iszero(nα) && return yβ
+    mergerule(e, yα, nα, yβ, nβ)
+  end
 
   # merge coordinates and bin counts
   n = nα + nβ
   x = @. (xα * nα + xβ * nβ) / n
-  Y = map(Yα, Yβ) do yα, yβ
-    mergefun.(yα, nα, yβ, nβ)
+  Y = map(Yα, Cα, Yβ, Cβ) do yα, cα, yβ, cβ
+    mergefun.(yα, cα, yβ, cβ)
   end
+  C = Cα + Cβ
 
   # adjust empty bins
   x[n .== 0] .= xα[n .== 0]
-  for y in Y
-    y[n .== 0] .= 0
-  end
 
-  EmpiricalVariogram(n, x, Y, d, e, vα)
+  EmpiricalVariogram(n, x, Y, C, d, e, vα)
 end
 
-Base.getindex(g::EmpiricalVariogram, inds::AbstractVector) =
-  EmpiricalVariogram(g.counts, g.abscissas, g.ordinates[inds, inds], g.distance, g.estimator, g.variables[inds])
+Base.getindex(g::EmpiricalVariogram, inds::AbstractVector) = EmpiricalVariogram(
+  g.counts,
+  g.abscissas,
+  g.ordinates[inds, inds],
+  g.paircounts[inds, inds],
+  g.distance,
+  g.estimator,
+  g.variables[inds]
+)
 
-Base.getindex(g::EmpiricalVariogram, ind::Int) =
-  EmpiricalVariogram(g.counts, g.abscissas, g.ordinates[[ind], [ind]], g.distance, g.estimator, g.variables[[ind]])
+Base.getindex(g::EmpiricalVariogram, ind::Int) = EmpiricalVariogram(
+  g.counts,
+  g.abscissas,
+  g.ordinates[[ind], [ind]],
+  g.paircounts[[ind], [ind]],
+  g.distance,
+  g.estimator,
+  g.variables[[ind]]
+)
 
 # -------------------
 # END-USER INTERFACE
@@ -173,12 +192,12 @@ function _variogram(geotable, vars; maxlag, nlags, distance, estimator, lagsearc
   lsearch = lagsearchmethod(domain(gtb), nlags, maxlag, distance, Symbol(lagsearch))
 
   # perform estimation
-  counts, abscissas, ordinates = _variogramestimate(gtb, estim, lsearch)
+  counts, abscissas, ordinates, paircounts = _variogramestimate(gtb, estim, lsearch)
 
   # extract variable names
   names = gtb |> values |> Tables.columns |> Tables.columnnames |> collect
 
-  EmpiricalVariogram(counts, abscissas, ordinates, distance, estim, names)
+  EmpiricalVariogram(counts, abscissas, ordinates, paircounts, distance, estim, names)
 end
 
 function _variogramestimate(geotable, estim::VariogramEstimator, lagsearch::LagSearchMethod)
@@ -219,6 +238,9 @@ function _variogramestimate(geotable, estim::VariogramEstimator, lagsearch::LagS
   ns = zeros(Int, nlags)
   Σx = zeros(ℒ, nlags)
 
+  # counts of valid values for each pair of variables
+  C = map(_ -> zeros(Int, nlags), pairs)
+
   # ordinate sums
   Σy = map(pairs) do (var₁, var₂)
     V = returntype(estim, get(var₁), get(var₂))
@@ -246,8 +268,7 @@ function _variogramestimate(geotable, estim::VariogramEstimator, lagsearch::LagS
 
       # accumulate if lag is valid
       if 0 < lag ≤ nlags
-        ns[lag] += 1
-        Σx[lag] += h
+        valid = false
         for idx in CartesianIndices(pairs)
           # variogram is symmetric
           idx[1] < idx[2] && continue
@@ -261,7 +282,15 @@ function _variogramestimate(geotable, estim::VariogramEstimator, lagsearch::LagS
           v = accumterm(estim, z₁[i], z₁[j], z₂[i], z₂[j])
 
           # accumulate if value is valid
-          isinvalid(v) || (Σy[idx][lag] += v)
+          if !isinvalid(v)
+            C[idx][lag] += 1
+            Σy[idx][lag] += v
+            valid = true
+          end
+        end
+        if valid
+          ns[lag] += 1
+          Σx[lag] += h
         end
       end
     end
@@ -269,7 +298,10 @@ function _variogramestimate(geotable, estim::VariogramEstimator, lagsearch::LagS
 
   # copy symmetric values to upper triangle
   for idx in CartesianIndices(pairs)
-    idx[1] < idx[2] && (Σy[idx] .= Σy[idx[2], idx[1]])
+    if idx[1] < idx[2]
+      C[idx] .= C[idx[2], idx[1]]
+      Σy[idx] .= Σy[idx[2], idx[1]]
+    end
   end
 
   # bin (or lag) size
@@ -283,11 +315,11 @@ function _variogramestimate(geotable, estim::VariogramEstimator, lagsearch::LagS
   ordfun(Σ, n) = accumnorm(estim, Σ, n)
 
   # ordinate
-  Y = map(enumerate(pairs)) do (k, _)
-    ys = ordfun.(Σy[k], ns)
-    ys[ns .== 0] .= zero(eltype(ys))
+  Y = map(CartesianIndices(pairs)) do idx
+    ys = ordfun.(Σy[idx], C[idx])
+    ys[C[idx] .== 0] .= zero(eltype(ys))
     ys
   end
 
-  ns, xs, Y
+  ns, xs, Y, C
 end
