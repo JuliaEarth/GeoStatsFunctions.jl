@@ -62,27 +62,25 @@ function merge(gα::EmpiricalVariogram{ℒ,<:Any,D,E}, gβ::EmpiricalVariogram{�
   EmpiricalVariogram(n, x, Y, C, d, e, vα)
 end
 
-Base.getindex(g::EmpiricalVariogram, inds::AbstractVector) =
-  EmpiricalVariogram(
-    g.counts,
-    g.abscissas,
-    g.ordinates[inds, inds],
-    g.paircounts[inds, inds],
-    g.distance,
-    g.estimator,
-    g.variables[inds]
-  )
+Base.getindex(g::EmpiricalVariogram, inds::AbstractVector) = EmpiricalVariogram(
+  g.counts,
+  g.abscissas,
+  g.ordinates[inds, inds],
+  g.paircounts[inds, inds],
+  g.distance,
+  g.estimator,
+  g.variables[inds]
+)
 
-Base.getindex(g::EmpiricalVariogram, ind::Int) =
-  EmpiricalVariogram(
-    g.counts,
-    g.abscissas,
-    g.ordinates[[ind], [ind]],
-    g.paircounts[[ind], [ind]],
-    g.distance,
-    g.estimator,
-    g.variables[[ind]]
-  )
+Base.getindex(g::EmpiricalVariogram, ind::Int) = EmpiricalVariogram(
+  g.counts,
+  g.abscissas,
+  g.ordinates[[ind], [ind]],
+  g.paircounts[[ind], [ind]],
+  g.distance,
+  g.estimator,
+  g.variables[[ind]]
+)
 
 # -------------------
 # END-USER INTERFACE
